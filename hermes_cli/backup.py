@@ -145,6 +145,8 @@ _EXCLUDED_SUFFIXES = (".pyc", ".pyo", *_SQLITE_SIDECAR_SUFFIXES)
 
 # File names to skip (runtime state that's meaningless on another machine)
 _EXCLUDED_NAMES = {".backup.lock", "gateway.pid", "cron.pid", *MEMORY_LOCK_NAMES}
+# Windows denies reads while the listener holds this machine-wide microphone lease.
+_WAKE_WORD_LOCK = Path("runtime") / "wake-word.lock"
 
 # The desktop updater's pre-flight drops ``state.db.pre-update-emergency-<ts>.bak`` at the root
 # — a backup artifact like ``backups/``. Prefix-matched because the name carries a timestamp;
@@ -326,7 +328,7 @@ def _is_link_path(path: Path) -> bool:
 def _should_exclude(rel_path: Path) -> bool:
     """Return True if *rel_path* (relative to hermes root) should be skipped."""
     parts = rel_path.parts
-    if _in_excluded_root_dir(rel_path):
+    if rel_path == _WAKE_WORD_LOCK or _in_excluded_root_dir(rel_path):
         return True
     # ``hermes-agent`` only matches at the root level; nested same-named dirs are preserved.
     if any(p in _EXCLUDED_DIRS and (p != "hermes-agent" or p == parts[0]) for p in parts):
