@@ -1,5 +1,6 @@
 """The text spoken before a sentence reaches ElevenLabs as context and nobody as speech."""
 
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -17,11 +18,12 @@ def requests_sent(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     sent = []
 
-    def convert(**request):
-        sent.append(request)
+    def record(method, **request):
+        sent.append({"method": method, **request})
         return iter([b"ID3 audio"])
 
-    client = SimpleNamespace(text_to_speech=SimpleNamespace(convert=convert))
+    client = SimpleNamespace(text_to_speech=SimpleNamespace(
+        convert=partial(record, "convert"), convert_as_stream=partial(record, "convert_as_stream")))
     monkeypatch.setattr(tts_tool, "_import_elevenlabs", lambda: lambda **_kw: client)
     monkeypatch.setattr(tts_tool, "_resolve_provider_key", lambda *_args: "key")
     return home, sent
@@ -38,6 +40,8 @@ def test_elevenlabs_gets_the_context_unless_the_model_refuses_it(requests_sent, 
     media = PluginMedia(home)
     media.synthesize("Yes, it is.", previous_text="**Is it raining?**")
     assert media.stream_pcm("Yes, it is.", lambda _chunk, _rate: True, previous_text="**Is it raining?**")
+    assert [request["method"] for request in sent] == ["convert", "convert_as_stream"]
+    assert sent[1]["output_format"] == "pcm_24000"
     assert [request["text"] for request in sent] == ["Yes, it is."] * 2
     assert [request.get("previous_text") for request in sent] == [context] * 2
 
