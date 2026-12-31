@@ -602,6 +602,29 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
 _SESSION_DOC_MATCH_SECONDS = 300.0
 
 
+def _legacy_run_attempts(
+    legacy: list[dict[str, Any]], terminal: list[tuple[int, dict[str, Any]]],
+) -> set[int]:
+    """A legacy run can outlive its first session after compression.
+
+    Only associate a closed session with a single ledger window containing
+    its full span. The output filename's rounding and grace do not apply here.
+    """
+    owners = set()
+    for session in legacy:
+        start, end = session.get("started_at"), session.get("ended_at")
+        if not start or not end or session.get("end_reason") not in (None, "compression"):
+            continue
+        candidates = [
+            index for index, attempt in terminal
+            if attempt["status"] != "missed" and attempt["claimed_at"] and attempt["finished_at"] is not None
+            and attempt["claimed_at"] <= start <= end <= attempt["finished_at"]
+        ]
+        if len(candidates) == 1:
+            owners.add(candidates[0])
+    return owners
+
+
 def _reconcile_cron_runs(
     session_runs: list[dict[str, Any]],
     docs: list[dict[str, Any]],
@@ -618,7 +641,8 @@ def _reconcile_cron_runs(
     A doc only has a window guess (``_execution_contains``), so docs pair with attempts
     only once every attempt's session is known (``_doc_writer``), one doc per attempt:
     the doc folds into its writer's session, or into a legacy session (which names no
-    execution) by time, and otherwise is its writer's row with the ledger status. A doc
+    execution) by its session span or the single attempt covering it. Otherwise the
+    doc is its writer's row with the ledger status. A doc
     no attempt claims is matched against every session by time, and kept if none matches.
     """
     def matches(doc_ts: float, sessions: list[dict[str, Any]]) -> bool:
@@ -628,6 +652,7 @@ def _reconcile_cron_runs(
     legacy = [s for s in session_runs if not s.get("cron_execution_id")]
     terminal = [(index, a) for index, a in enumerate(attempts) if a["status"] in _OUTCOME_STATES]
     represented = {index for index, a in terminal if a["id"] in by_execution}
+    legacy_owners = _legacy_run_attempts(legacy, terminal)
     paired: set = set()
     merged = _with_execution_outcomes(session_runs, terminal)
 
@@ -644,13 +669,16 @@ def _reconcile_cron_runs(
         represented.add(index)
         if attempt["id"] in by_execution or matches(doc_ts, legacy):
             continue
+        # Only fold a late doc inside the attempt itself. A doc in its grace may be the next fire's.
+        if index in legacy_owners and _execution_contains(attempt, doc_ts, grace_seconds=0):
+            continue
         merged.append({**doc, "title": _execution_status_title(attempt["status"], attempt["error"], doc["title"])})
 
     # Attempts with neither a session nor a surviving doc (pruned, or the run never wrote one,
     # e.g. a failed fire) are still real executions: each keeps its own ledger row instead of
     # letting a neighbour's status bleed onto its doc. Only a legacy session can claim one by time.
     for index, attempt in terminal:
-        if index in represented:
+        if index in represented or index in legacy_owners:
             continue
         when = attempt["finished_at"] or attempt["claimed_at"]
         if matches(when, legacy):

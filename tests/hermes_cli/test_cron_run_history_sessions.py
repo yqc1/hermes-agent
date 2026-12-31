@@ -147,6 +147,34 @@ async def test_detail_still_recognises_legacy_runs_and_leaves_other_sessions_alo
     assert [r['id'] for r in _runs(job)] == [legacy]
 
 
+@pytest.mark.parametrize('kept_doc', [False, True])
+def test_compressed_legacy_fire_owns_its_late_output_but_not_the_next_fire(owner, clock, kept_doc):
+    """The first session ended during compression, long before the execution finished."""
+    job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')['id']
+    fire = executions.create_execution(job, source='test')['id']
+    executions.mark_execution_running(fire)
+    legacy = f'cron_{job}_20261011_120000'
+    seed_session(owner.persistence, legacy, 'cron', end_reason='compression')
+    seed_session(owner.persistence, 'continuation', 'cron', parent_session_id=legacy, end_reason='cron_complete')
+
+    clock['seconds'] = 1057
+    if kept_doc:
+        jobs.save_job_output(job, '# Cron Job: report\n\nreport done')
+    executions.finish_execution(fire, success=True)
+    clock['seconds'] += 60
+    neighbour = executions.create_execution(job, source='test')['id']
+    executions.mark_execution_running(neighbour)
+    jobs.save_job_output(job, '# Cron Job: report\n\nscript failed')
+    executions.finish_execution(neighbour, success=False, error='script_failed')
+
+    runs = _runs(job)
+
+    assert [row['source'] for row in runs] == ['cron_output', 'cron']
+    assert runs[0]['title'].startswith('FAILED')
+    assert runs[1]['id'] == legacy
+    assert not runs[1]['cron_execution_id']
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('failed_fire_wrote_doc', [False, True])
 async def test_a_fire_that_failed_beside_a_unified_run_keeps_its_own_row(owner, clock, failed_fire_wrote_doc):
