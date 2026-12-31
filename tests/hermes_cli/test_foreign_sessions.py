@@ -19,6 +19,7 @@ from hermes_cli.foreign_sessions import (
     import_foreign_session,
     parse_claude_session,
     parse_codex_session,
+    run_sessions_import,
 )
 import itertools
 
@@ -245,6 +246,30 @@ def test_blank_env_overrides_fall_back_to_home(tmp_path, monkeypatch):
 
 
 # ── import through the gateway ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("kind", "subdir", "variable", "label"), [
+    ("claude", "projects", "CLAUDE_CONFIG_DIR", "Claude Code"),
+    ("codex", "sessions", "CODEX_HOME", "Codex CLI"),
+])
+def test_import_path_uses_relocated_store(tmp_path, monkeypatch, gateway, kind, subdir, variable, label):
+    log = (_write_claude_fixture if kind == "claude" else _write_codex_fixture)(tmp_path)
+    root = tmp_path / "other"
+    path = root / subdir / "work" / "chat.jsonl"
+    path.parent.mkdir(parents=True)
+    log.rename(path)
+    monkeypatch.setenv(variable, str(root))
+    monkeypatch.chdir(tmp_path)
+    sid = run_sessions_import(SimpleNamespace(path=str(path.relative_to(tmp_path)), from_source=None))
+    assert sid and gateway.store.sessions.get_title(sid).startswith(f"Imported from {label}: ")
+
+
+def test_import_path_expands_home_before_existence_check(tmp_path, monkeypatch, gateway):
+    log = _write_codex_fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    sid = run_sessions_import(SimpleNamespace(path=str(Path("~") / log.relative_to(tmp_path)), from_source="codex"))
+    assert sid and session_row(gateway.store, sid)["message_count"] == 4
 
 
 def test_import_claude_session(tmp_path, gateway):

@@ -305,25 +305,35 @@ def pick_foreign_session(source: Optional[str] = None, *, limit: int = 25) -> Op
     return None
 
 
+def _source_for_path(path: Path) -> Optional[str]:
+    """Recognize the same relocated stores as the picker, even without a tool name in the path."""
+    if ".codex" in path.parts or path.name.startswith("rollout-"):
+        return "codex"
+    if ".claude" in path.parts:
+        return "claude"
+    resolved = path.resolve()
+    for source in _SOURCES:
+        if resolved.is_relative_to(_default_root(source).resolve()):
+            return source
+    if path.suffix == ".jsonl" and "claude" in str(path):
+        return "claude"
+    return None
+
+
 def run_sessions_import(args) -> Optional[str]:
     """`hermes sessions import` entry point. Returns new session id or None."""
     source = getattr(args, "from_source", None)
     path = getattr(args, "path", None)
     if path:
         # A missing file is reported as such, not as the misleading "cannot infer source".
-        if not Path(path).exists():
+        chosen_path = Path(os.path.expanduser(path))
+        if not chosen_path.exists():
             print(f"Error: file not found: {path}")
             return None
-        if not source:  # guess from the path shape; a codex match wins over a claude match
-            p = str(path)
-            if "/.claude/" in p or p.endswith(".jsonl") and "claude" in p:
-                source = "claude"
-            if "/.codex/" in p or Path(p).name.startswith("rollout-"):
-                source = "codex"
+        source = source or _source_for_path(chosen_path)
         if not source:
             print("Cannot infer source from path; pass --from claude|codex.")
             return None
-        chosen_path = Path(path)
     else:
         if (picked := pick_foreign_session(source)) is None:
             return None
